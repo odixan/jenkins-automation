@@ -1,0 +1,49 @@
+pipeline {
+    agent any
+
+    environment {
+        ENV = 'prod'
+        DB_NAME = 'proyecta-master'
+        MASTER_PASSWORD = 'odoo'
+        ODOO_URL = 'https://www.gestionproyecta.com/'
+        BACKUP_FILE = 'odoo_backup.zip'
+    }
+
+    stages {
+        stage('Backup Production') {
+            steps {
+                echo "Creating backup for ${env.DB_NAME}..."
+                sh """
+                    curl -X POST \
+                        -F "master_pwd=${env.MASTER_PASSWORD}" \
+                        -F "name=${env.DB_NAME}" \
+                        -F "backup_format=zip" \
+                        -o "${env.BACKUP_FILE}" \
+                        "${env.ODOO_URL}/web/database/backup"
+                """
+            }
+        }
+        stage('Check Database Exists on Target') {
+            steps {
+                script {
+                    echo "Checking if database ${env.DB_NAME} exists on target server..."
+                    def dbListJson = sh(
+                    script: """curl -X POST -H "Content-Type: application/json" -d '{}' "http://192.168.1.138:8068/web/database/list" """,
+                    returnStdout: true
+                ).trim()
+                    println dbListJson
+                    println dbListJson.class
+                    def dbList = readJSON(text: dbListJson)
+                    if (dbList.databases.contains(env.DB_NAME)) {
+                        echo "Database ${env.DB_NAME} exists on the target server."
+                        echo 'Calling cleaning database pipeline.'
+                        build job: 'remove-odoo-database', parameters: [string(name: 'DB_NAME', value: env.DB_NAME)]
+                    } else {
+                        echo "Database ${env.DB_NAME} does NOT exist on the target server."
+                        echo 'Proceeding with database restoration.'
+                    }
+                }
+            }
+        }
+    }
+}
