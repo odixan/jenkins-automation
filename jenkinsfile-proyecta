@@ -25,7 +25,7 @@ pipeline {
                     else {
                         echo "Creating backup for ${env.DB_NAME}..."
                         sh """
-                            curl -sSL -X POST \
+                            curl -sSL --max-time 900 -X POST \
                                 -F "master_pwd=${env.MASTER_PASSWORD}" \
                                 -F "name=${env.DB_NAME}" \
                                 -F "backup_format=zip" \
