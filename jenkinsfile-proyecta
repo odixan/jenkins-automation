@@ -18,10 +18,11 @@ pipeline {
     stages {
         stage('Backup Production') {
             steps {
-               script {
+                script {
                     if (fileExists("${env.BACKUP_FILE}")) {
                         echo "Backup file ${env.BACKUP_FILE} already exists. Skipping backup."
-                    } else {
+                    }
+                    else {
                         echo "Creating backup for ${env.DB_NAME}..."
                         sh """
                             curl -sSL -X POST \
@@ -33,6 +34,7 @@ pipeline {
                         """
                         echo "Backup created successfully: ${env.BACKUP_FILE}"
                     }
+                }
             }
         }
 
@@ -40,20 +42,20 @@ pipeline {
             steps {
                 script {
                     def dbListJson = sh(
-                        script: """curl -fsSL -X POST -H "Content-Type: application/json" -d '{}' "${env.ODOO_DST}/web/database/list" """,
-                        returnStdout: true
-                    ).trim()
+                    script: """curl -fsSL -X POST -H "Content-Type: application/json" -d '{}' "${env.ODOO_DST}/web/database/list" """,
+                    returnStdout: true
+                ).trim()
 
                     def dbList = readJSON text: dbListJson
                     if (dbList.result.contains(env.DB_NAME)) {
                         echo "Dropping existing DB ${env.DB_NAME} on ${env.ODOO_DST}"
                         sh """
-                            curl -fsSL -X POST \
-                                -F "master_pwd=${env.MASTER_PASSWORD}" \
-                                -F "name=${env.DB_NAME}" \
-                                "${env.ODOO_DST}/web/database/drop"
-                        """
-                    } else {
+                        curl -fsSL -X POST \
+                            -F "master_pwd=${env.MASTER_PASSWORD}" \
+                            -F "name=${env.DB_NAME}" \
+                            "${env.ODOO_DST}/web/database/drop"
+                    """
+                } else {
                         echo "No DB with name ${env.DB_NAME} found. Safe to restore."
                     }
                 }
@@ -64,15 +66,33 @@ pipeline {
             steps {
                 echo "Restoring ${env.DB_NAME} to ${env.ODOO_DST}"
                 sh """
-                    curl -fsSL --max-time 900 -X POST \
-                        -F "master_pwd=${env.MASTER_PASSWORD}" \
-                        -F "name=${env.DB_NAME}" \
-                        -F "backup_file=@${env.BACKUP_FILE}" \
-                        -F "copy=true" \
-                        -F "neutralize_database=true \
-                        "${env.ODOO_DST}/web/database/restore"
-                """
+                curl -fsSL --max-time 900 -X POST \
+                    -F "master_pwd=${env.MASTER_PASSWORD}" \
+                    -F "name=${env.DB_NAME}" \
+                    -F "backup_file=@${env.BACKUP_FILE}" \
+                    -F "copy=true" \
+                    -F "neutralize_database=true" \
+                    "${env.ODOO_DST}/web/database/restore"
+            """
             }
+        }
+    }
+    post {
+        always {
+            echo 'Pipeline completed.'
+        }
+        success {
+            script {
+                if (fileExists("${env.BACKUP_FILE}")) {
+                    echo "Deleting backup file ${env.BACKUP_FILE} to save space."
+                    sh "rm -f ${env.BACKUP_FILE}"
+                } else {
+                    echo 'No backup file found to delete.'
+                }
+            }
+        }
+        failure {
+            echo 'Pipeline failed.'
         }
     }
 }
