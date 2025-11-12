@@ -2,71 +2,82 @@ pipeline {
     agent any
 
     environment {
-        ENV = 'prod'
-        DB_NAME = 'proyecta-master'
-        BACKUP_FILE = 'odoo_backup.zip'
-        ODOO_URL = 'https://www.gestionproyecta.com'
-        ODOO_DST = 'http://192.168.1.138:8068'
-        MASTER_PASSWORD = 'odoo'
-    //MASTER_PASSWORD = credentials('odoo-master-password') // Jenkins credential ID
-    }
-
-    options {
-        timestamps()
+        ENV              = 'prod'
+        DB_NAME          = 'proyecta-master'
+        MASTER_PASSWORD  = 'odoo'
+        ODOO_SRC         = 'https://source-odoo-server.com'   // ⚡ update with real source URL
+        ODOO_DST         = 'http://192.168.1.138:8068'        // ⚡ update with real target URL
+        BACKUP_FILE      = 'odoo_backup.zip'
     }
 
     stages {
-        stage('Backup Production') {
+        stage('Backup Database from Source') {
             steps {
-                script {
-                    if (fileExists("${env.BACKUP_FILE}")) {
-                        echo "Backup file ${env.BACKUP_FILE} already exists. Skipping backup."
-                    }
-                    else {
-                        echo "Creating backup for ${env.DB_NAME}..."
-                        sh """
-                            curl -sSL --max-time 900 -X POST \
-                                -F "master_pwd=${env.MASTER_PASSWORD}" \
-                                -F "name=${env.DB_NAME}" \
-                                -F "backup_format=zip" \
-                                -o "${env.BACKUP_FILE}" \
-                                "${env.ODOO_URL}/web/database/backup"
-                        """
-                        echo "Backup created successfully: ${env.BACKUP_FILE}"
-                    }
-                }
-            }
-        }
-
-        stage('Check & Drop Target DB') {
-            steps {
-                script {
-                    def dbListJson = sh(
-                    script: """curl -fsSL -X POST -H "Content-Type: application/json" -d '{}' "${env.ODOO_DST}/web/database/list" """,
-                    returnStdout: true
-                ).trim()
-
-                    def dbList = readJSON text: dbListJson
-                    if (dbList.result.contains(env.DB_NAME)) {
-                        echo "Dropping existing DB ${env.DB_NAME} on ${env.ODOO_DST}"
-                        sh """
-                        curl -fsSL -X POST \
-                            -F "master_pwd=${env.MASTER_PASSWORD}" \
-                            -F "name=${env.DB_NAME}" \
-                            "${env.ODOO_DST}/web/database/drop"
-                    """
-                } else {
-                        echo "No DB with name ${env.DB_NAME} found. Safe to restore."
-                    }
-                }
-            }
-        }
-
-        stage('Restore to Target') {
-            steps {
-                echo "Restoring ${env.DB_NAME} to ${env.ODOO_DST}"
+                echo "Backing up database ${env.DB_NAME} from ${env.ODOO_SRC}..."
                 sh """
-                curl -fsSL --max-time 900 -X POST \
+                    curl POST \
+                      -F "master_pwd=${env.MASTER_PASSWORD}" \
+                      -F "name=${env.DB_NAME}" \
+                      -F "backup_format=zip" \
+                      -o "${env.BACKUP_FILE}" \
+                      --connect-timeout 30 \
+                      --max-time 7200 \
+                      --retry 3 \
+                      --retry-delay 10 \
+                      --fail-with-body \
+                      --location \
+                      --compressed \
+                      ${env.ODOO_SRC}/web/database/backup
+
+                    echo "✅ Backup finished, file size:"
+                    ls -lh ${env.BACKUP_FILE}
+                """
+            }
+        }
+
+        stage('Check Database Exists on Target') {
+            steps {
+                script {
+                    echo "Checking if database ${env.DB_NAME} exists on ${env.ODOO_DST}..."
+                    def dbListJson = sh(
+                        script: """curl -s POST -H "Content-Type: application/json" -d '{}' "${env.ODOO_DST}/web/database/list" """,
+                        returnStdout: true
+                    ).trim()
+
+                    def dbList = readJSON(text: dbListJson)
+                    env.DB_EXISTS = dbList.result.contains(env.DB_NAME) ? 'true' : 'false'
+
+                    if (env.DB_EXISTS == 'true') {
+                        echo "✅ Database ${env.DB_NAME} already exists on target."
+                    } else {
+                        echo "❌ Database ${env.DB_NAME} does not exist on target."
+                    }
+                }
+            }
+        }
+
+        stage('Restore Database to Target') {
+            steps {
+                script {
+                    if (!fileExists(env.BACKUP_FILE)) {
+                        error "❌ Backup file ${env.BACKUP_FILE} not found in workspace!"
+                    }
+
+                    if (env.DB_EXISTS == 'true') {
+                        echo "Dropping existing DB ${env.DB_NAME}..."
+                        sh """
+                    curl -v -X POST \
+                        -F "master_pwd=${env.MASTER_PASSWORD}" \
+                        -F "name=${env.DB_NAME}" \
+                        "${env.ODOO_DST}/web/database/drop"
+                """
+                    }
+
+                    echo "Restoring DB ${env.DB_NAME} from ${env.BACKUP_FILE}..."
+                    sh """
+                ls -lh ${env.BACKUP_FILE} || (echo '❌ Backup file missing!' && exit 1)
+
+                curl -v --max-time 1200 -X POST \
                     -F "master_pwd=${env.MASTER_PASSWORD}" \
                     -F "name=${env.DB_NAME}" \
                     -F "backup_file=@${env.BACKUP_FILE}" \
@@ -74,26 +85,21 @@ pipeline {
                     -F "neutralize_database=true" \
                     "${env.ODOO_DST}/web/database/restore"
             """
-            }
-        }
-    }
-    post {
-        always {
-            echo 'Pipeline completed.'
-        }
-        success {
-            script {
-                if (fileExists("${env.BACKUP_FILE}")) {
-                    echo "Deleting backup file ${env.BACKUP_FILE} to save space."
-                    sh "rm -f ${env.BACKUP_FILE}"
-                } else {
-                    echo 'No backup file found to delete.'
                 }
             }
         }
+    }
+
+    post {
+        success {
+            echo "🎉 Database ${env.DB_NAME} successfully restored to ${env.ODOO_DST}!"
+        }
         failure {
-            echo 'Pipeline failed.'
+            echo '💥 Pipeline failed during backup/restore process.'
+        }
+        always {
+            echo 'Cleaning workspace...'
+            deleteDir()
         }
     }
 }
-
